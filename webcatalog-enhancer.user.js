@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.18.0
+// @version      2.18.1
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -78,6 +78,8 @@
     ]);
 
     const circleDetailRequests = new Map();
+
+    const SHOW_HALL_NUMBER = false;
 
     // 每一天分别保存映射，避免不同日期的摊位配置互相影响。
     const HALL_MAPPINGS = {
@@ -709,6 +711,9 @@
     function addHallToSpace(day, space) {
         const originalSpace = String(space || '').trim();
         if (!originalSpace) return '';
+        if (!SHOW_HALL_NUMBER) {
+            return originalSpace.replace(/^((?:[土日]|[12１２]日目)?[東西南])[1237１２３７?？](?=\s*[^\d０-９\s])/u, '$1');
+        }
 
         const normalizedSpace = originalSpace.normalize('NFKC');
         if (/^[東西南](?:[1237]|\?)/u.test(normalizedSpace)) return originalSpace;
