@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.19.0
+// @version      2.19.1
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -1067,25 +1067,13 @@
         return `${base.trim() || '未命名'}_${String(index).padStart(2, '0')}_r${row}.${ext}`;
     }
 
-    async function writeFile(folder, name, blob) {
-        const handle = await folder.getFileHandle(name, { create: true });
-        const writer = await handle.createWritable();
-        await blob.stream().pipeTo(writer);
-    }
-
     async function exportPrintBundle(rows, cuts, detailTasks, button) {
         if (!rows.length) throw new Error('没有可导出的摊位');
-        const root = window.showDirectoryPicker
-            ? await window.showDirectoryPicker({ mode: 'readwrite', startIn: 'downloads', id: 'comike-print' })
-            : null;
-        const name = `Comike_Info_${timestamp()}_${crypto.randomUUID().slice(0, 6)}`;
-        const folder = root && await root.getDirectoryHandle(name, { create: true });
-        const images = folder && await folder.getDirectoryHandle('cuts', { create: true });
+        const name = `Comike_Info_${timestamp()}`;
         button.textContent = '整理CSV…';
         await Promise.allSettled(detailTasks);
         const csv = csvBlob(rows);
         const csvName = name + '.csv';
-        if (folder) await writeFile(folder, csvName, csv);
 
         const records = rows.map(([text], i) => ({ row: i + 1, text, cuts: [] }));
         const jobs = cuts.flatMap((list, i) => list.map((image, j) => {
@@ -1096,7 +1084,6 @@
         let next = 0;
         let done = 0;
         let failed = 0;
-        let unsaved = 0;
         const files = [{ path: csvName, blob: csv }];
         async function worker() {
             while (next < jobs.length) {
@@ -1106,14 +1093,6 @@
                     const filename = cutFilename(record.text, record.row, cut.index, ext);
                     cut.path = 'cuts/' + filename;
                     files.push({ path: cut.path, blob });
-                    if (images) {
-                        try {
-                            await writeFile(images, filename, blob);
-                        } catch (error) {
-                            unsaved++;
-                            console.warn('单图写入失败，仍保留在ZIP中', filename, error);
-                        }
-                    }
                 } catch (error) {
                     cut.error = error.message;
                     failed++;
@@ -1127,17 +1106,10 @@
         const manifest = { version: 1, csv: csvName, records };
         files.push({ path: 'manifest.json', blob: new Blob([JSON.stringify(manifest, null, 2)]) });
         const zip = await makePrintZip(files);
-        if (folder) {
-            await writeFile(folder, name + '.zip', zip);
-        } else {
-            downloadBlob(zip, name + '.zip');
-            downloadBlob(csv, csvName);
+        downloadBlob(zip, name + '.zip');
+        if (failed) {
+            alert(`已收录 ${jobs.length - failed}/${jobs.length} 张社团卡，${failed} 张读取失败。详见 ZIP 内的 manifest.json。`);
         }
-        const status = [folder ? `保存至 ${name}` : '浏览器不支持目录写入，已请求下载 ZIP 和 CSV。请解压 ZIP 获取图片目录。'];
-        status.push(`共 ${rows.length} 条记录，已收录 ${jobs.length - failed}/${jobs.length} 张社团卡。`);
-        if (failed) status.push(`${failed} 张读取失败，详见 ZIP 内的 manifest.json。`);
-        if (unsaved) status.push(`${unsaved} 张单图写入失败，可从 ZIP 解压恢复。`);
-        alert(status.join('\n'));
     }
 
     function initPrintPage() {
@@ -1207,8 +1179,8 @@
         });
         const bundleButton = exportButton.cloneNode(false);
         bundleButton.className = 'js-wc-enhancer-bundle';
-        bundleButton.textContent = '导出CSV＋社团卡';
-        bundleButton.title = '选择下载目录，保存 CSV、独立图片和 ZIP 归档';
+        bundleButton.textContent = '导出ZIP';
+        bundleButton.title = '下载包含 CSV、社团卡原图和 manifest.json 的 ZIP 文件';
         bundleButton.style.backgroundColor = '#147563';
         bundleButton.addEventListener('click', async () => {
             if (bundleButton.disabled) return;
@@ -1216,10 +1188,10 @@
             try {
                 await exportPrintBundle(collectedRows, cuts, detailTasks, bundleButton);
             } catch (error) {
-                if (error.name !== 'AbortError') alert(`导出未完成：${error.message}`);
+                alert(`导出未完成：${error.message}`);
             } finally {
                 bundleButton.disabled = false;
-                bundleButton.textContent = '导出CSV＋社团卡';
+                bundleButton.textContent = '导出ZIP';
             }
         });
         const controls = document.createElement('div');
