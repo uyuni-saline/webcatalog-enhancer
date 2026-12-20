@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.18.1
+// @version      2.19.0
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -961,23 +961,190 @@
             `${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
     }
 
-    function downloadCsv(rows) {
-        const csvContent = `\uFEFF${buildCsv(rows)}`;
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+    function csvBlob(rows) {
+        return new Blob(['\uFEFF', buildCsv(rows)], { type: 'text/csv;charset=utf-8' });
+    }
+
+    function downloadBlob(blob, name) {
         const url = URL.createObjectURL(blob);
         const anchor = document.createElement('a');
         anchor.href = url;
-        anchor.download = `Comike_Info_${timestamp()}.csv`;
+        anchor.download = name;
         document.body.appendChild(anchor);
         anchor.click();
         anchor.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+
+    // ZIP32 的 STORE 模式：原图已经压缩，不重新编码，也不依赖外部脚本。
+    async function makePrintZip(files) {
+        if (files.length >= 0xffff) throw new Error('文件过多，请分批导出');
+        const table = Uint32Array.from({ length: 256 }, (_, n) => {
+            for (let i = 0; i < 8; i++) n = (n >>> 1) ^ ((n & 1) ? 0xedb88320 : 0);
+            return n;
+        });
+        const encoder = new TextEncoder();
+        const parts = [];
+        const directory = [];
+        const now = new Date();
+        const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+        const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+        let offset = 0;
+        let directorySize = 0;
+        for (const { path, blob } of files) {
+            const name = encoder.encode(path);
+            const size = blob.size;
+            if (offset + 30 + name.length + size >= 0xffffffff) {
+                throw new Error('文件超过 ZIP32 容量，请分批导出');
+            }
+            let crc = 0xffffffff;
+            for (const byte of new Uint8Array(await blob.arrayBuffer())) {
+                crc = (crc >>> 8) ^ table[(crc ^ byte) & 255];
+            }
+            const local = new DataView(new ArrayBuffer(30));
+            local.setUint32(0, 0x04034b50, true);
+            local.setUint16(4, 20, true);
+            local.setUint16(6, 0x0800, true); // UTF-8 文件名
+            local.setUint16(10, time, true);
+            local.setUint16(12, date, true);
+            local.setUint32(14, ~crc, true);
+            local.setUint32(18, size, true);
+            local.setUint32(22, size, true);
+            local.setUint16(26, name.length, true);
+            parts.push(local, name, blob);
+
+            const entry = new DataView(new ArrayBuffer(46));
+            entry.setUint32(0, 0x02014b50, true);
+            entry.setUint16(4, 20, true);
+            new Uint8Array(entry.buffer, 6, 26).set(new Uint8Array(local.buffer, 4));
+            entry.setUint32(42, offset, true);
+            directory.push(entry, name);
+            directorySize += entry.byteLength + name.length;
+            offset += local.byteLength + name.length + size;
+        }
+        const end = new DataView(new ArrayBuffer(22));
+        end.setUint32(0, 0x06054b50, true);
+        end.setUint16(8, files.length, true);
+        end.setUint16(10, files.length, true);
+        end.setUint32(12, directorySize, true);
+        end.setUint32(16, offset, true);
+        return new Blob([...parts, ...directory, end], { type: 'application/zip' });
+    }
+
+    async function readCircleCut(image) {
+        // 未滚动到的图片可能仍显示懒加载占位图。
+        const src = image.dataset.original || image.currentSrc || image.getAttribute('src');
+        if (!src) throw new Error('缺少图片地址');
+        const response = await fetch(new URL(src, document.baseURI), {
+            credentials: 'same-origin', signal: AbortSignal.timeout(30000)
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        // CachedImage 返回 application/octet-stream，不能依赖 URL 或 Content-Type。
+        const magic = String.fromCharCode(...new Uint8Array(await blob.slice(0, 16).arrayBuffer()));
+        let ext;
+        if (magic.startsWith('RIFF') && magic.slice(8, 12) === 'WEBP') ext = 'webp';
+        else if (magic.startsWith('\x89PNG\r\n\x1a\n')) ext = 'png';
+        else if (magic.startsWith('\xff\xd8\xff')) ext = 'jpg';
+        else if (/^GIF8[79]a/.test(magic)) ext = 'gif';
+        else if (magic.slice(4, 12) === 'ftypavif') ext = 'avif';
+        else throw new Error('未获取到有效图片，请检查登录状态');
+        const bitmap = await createImageBitmap(blob);
+        bitmap.close();
+        return { blob, ext };
+    }
+
+    function cutFilename(text, row, index, ext) {
+        // 保留全角摊位字母。限制 UTF-8 字节数，并通过行号区分重复摊位。
+        let base = '';
+        const encoder = new TextEncoder();
+        for (const char of text) {
+            if (char.codePointAt(0) < 32) continue;
+            const next = base + (ILLEGAL_FILENAME_CHARACTERS[char] || char);
+            if (encoder.encode(next).length > 210) break;
+            base = next;
+        }
+        return `${base.trim() || '未命名'}_${String(index).padStart(2, '0')}_r${row}.${ext}`;
+    }
+
+    async function writeFile(folder, name, blob) {
+        const handle = await folder.getFileHandle(name, { create: true });
+        const writer = await handle.createWritable();
+        await blob.stream().pipeTo(writer);
+    }
+
+    async function exportPrintBundle(rows, cuts, detailTasks, button) {
+        if (!rows.length) throw new Error('没有可导出的摊位');
+        const root = window.showDirectoryPicker
+            ? await window.showDirectoryPicker({ mode: 'readwrite', startIn: 'downloads', id: 'comike-print' })
+            : null;
+        const name = `Comike_Info_${timestamp()}_${crypto.randomUUID().slice(0, 6)}`;
+        const folder = root && await root.getDirectoryHandle(name, { create: true });
+        const images = folder && await folder.getDirectoryHandle('cuts', { create: true });
+        button.textContent = '整理CSV…';
+        await Promise.allSettled(detailTasks);
+        const csv = csvBlob(rows);
+        const csvName = name + '.csv';
+        if (folder) await writeFile(folder, csvName, csv);
+
+        const records = rows.map(([text], i) => ({ row: i + 1, text, cuts: [] }));
+        const jobs = cuts.flatMap((list, i) => list.map((image, j) => {
+            const cut = { index: j + 1, path: null };
+            records[i].cuts.push(cut);
+            return { image, record: records[i], cut };
+        }));
+        let next = 0;
+        let done = 0;
+        let failed = 0;
+        let unsaved = 0;
+        const files = [{ path: csvName, blob: csv }];
+        async function worker() {
+            while (next < jobs.length) {
+                const { image, record, cut } = jobs[next++];
+                try {
+                    const { blob, ext } = await readCircleCut(image);
+                    const filename = cutFilename(record.text, record.row, cut.index, ext);
+                    cut.path = 'cuts/' + filename;
+                    files.push({ path: cut.path, blob });
+                    if (images) {
+                        try {
+                            await writeFile(images, filename, blob);
+                        } catch (error) {
+                            unsaved++;
+                            console.warn('单图写入失败，仍保留在ZIP中', filename, error);
+                        }
+                    }
+                } catch (error) {
+                    cut.error = error.message;
+                    failed++;
+                    console.warn('社团卡读取失败', record.row, cut.index, error);
+                }
+                button.textContent = `社团卡 ${++done}/${jobs.length}`;
+            }
+        }
+        await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
+        button.textContent = '打包ZIP…';
+        const manifest = { version: 1, csv: csvName, records };
+        files.push({ path: 'manifest.json', blob: new Blob([JSON.stringify(manifest, null, 2)]) });
+        const zip = await makePrintZip(files);
+        if (folder) {
+            await writeFile(folder, name + '.zip', zip);
+        } else {
+            downloadBlob(zip, name + '.zip');
+            downloadBlob(csv, csvName);
+        }
+        const status = [folder ? `保存至 ${name}` : '浏览器不支持目录写入，已请求下载 ZIP 和 CSV。请解压 ZIP 获取图片目录。'];
+        status.push(`共 ${rows.length} 条记录，已收录 ${jobs.length - failed}/${jobs.length} 张社团卡。`);
+        if (failed) status.push(`${failed} 张读取失败，详见 ZIP 内的 manifest.json。`);
+        if (unsaved) status.push(`${unsaved} 张单图写入失败，可从 ZIP 解压恢复。`);
+        alert(status.join('\n'));
     }
 
     function initPrintPage() {
         if (document.querySelector('.js-wc-enhancer-export')) return;
 
         const collectedRows = [];
+        const cuts = [];
         const detailTasks = [];
         document.querySelectorAll('td').forEach(cell => {
             const extracted = extractPrintRow(cell);
@@ -987,6 +1154,7 @@
             const initialDetails = { x: memoXUrl };
             const csvValues = [...extracted.values, '', '', '', '', ''];
             collectedRows.push(csvValues);
+            cuts.push(Array.from(cell.closest('tr').querySelectorAll('td.circle-cut img.img-circlecut')));
             updatePrintCsvLinks(csvValues, initialDetails);
             renderPrintDetailButtons(extracted.memoCell, initialDetails);
 
@@ -1017,10 +1185,6 @@
         exportButton.className = 'js-wc-enhancer-export';
         exportButton.textContent = '导出CSV';
         Object.assign(exportButton.style, {
-            position: 'fixed',
-            top: '10px',
-            right: '10px',
-            zIndex: '9999',
             padding: '10px',
             backgroundColor: '#2196F3',
             color: 'white',
@@ -1035,13 +1199,36 @@
             exportButton.textContent = '整理CSV…';
             try {
                 await Promise.allSettled(detailTasks);
-                downloadCsv(collectedRows);
+                downloadBlob(csvBlob(collectedRows), `Comike_Info_${timestamp()}.csv`);
             } finally {
                 exportButton.disabled = false;
                 exportButton.textContent = '导出CSV';
             }
         });
-        document.body.appendChild(exportButton);
+        const bundleButton = exportButton.cloneNode(false);
+        bundleButton.className = 'js-wc-enhancer-bundle';
+        bundleButton.textContent = '导出CSV＋社团卡';
+        bundleButton.title = '选择下载目录，保存 CSV、独立图片和 ZIP 归档';
+        bundleButton.style.backgroundColor = '#147563';
+        bundleButton.addEventListener('click', async () => {
+            if (bundleButton.disabled) return;
+            bundleButton.disabled = true;
+            try {
+                await exportPrintBundle(collectedRows, cuts, detailTasks, bundleButton);
+            } catch (error) {
+                if (error.name !== 'AbortError') alert(`导出未完成：${error.message}`);
+            } finally {
+                bundleButton.disabled = false;
+                bundleButton.textContent = '导出CSV＋社团卡';
+            }
+        });
+        const controls = document.createElement('div');
+        Object.assign(controls.style, {
+            position: 'fixed', top: '10px', right: '10px', zIndex: '9999',
+            display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-end'
+        });
+        controls.append(exportButton, bundleButton);
+        document.body.appendChild(controls);
     }
 
     function readDirectText(element) {
