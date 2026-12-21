@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.20.0
+// @version      2.20.1
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -916,7 +916,9 @@
 
         // 企業ブース以空行分隔编号、企业名和出展内容，没有社团作者或详情链接。
         if (isCompany) {
-            const number = placement.textContent.trim();
+            const digits = placement.textContent.trim().replace(/^(?:企[业業]\s*)+/u, '');
+            const number = `企业${digits}`;
+            placement.textContent = number;
             const lines = contentLines.slice(1).map(decodeHtml).filter(Boolean);
             const company = lines.shift() || '';
             const description = lines.join('\n');
@@ -1074,17 +1076,23 @@
         return { blob, ext };
     }
 
-    function cutFilename(text, row, index, ext) {
+    const COMPANY_FILENAME_MAX_BYTES = 150;
+
+    function cutFilename(text, row, index, ext, type) {
         // 保留全角摊位字母。限制 UTF-8 字节数，并通过行号区分重复摊位。
         let base = '';
         const encoder = new TextEncoder();
+        const suffix = `_${String(index).padStart(2, '0')}_r${row}.${ext}`;
+        const maxBaseBytes = type === 'company'
+            ? COMPANY_FILENAME_MAX_BYTES - encoder.encode(suffix).length
+            : 210;
         for (const char of text) {
             if (char.codePointAt(0) < 32) continue;
             const next = base + (ILLEGAL_FILENAME_CHARACTERS[char] || char);
-            if (encoder.encode(next).length > 210) break;
+            if (encoder.encode(next).length > maxBaseBytes) break;
             base = next;
         }
-        return `${base.trim() || '未命名'}_${String(index).padStart(2, '0')}_r${row}.${ext}`;
+        return (base.trim() || '未命名') + suffix;
     }
 
     async function exportPrintBundle(rows, cuts, detailTasks, button) {
@@ -1114,7 +1122,7 @@
                 const { image, record, cut } = jobs[next++];
                 try {
                     const { blob, ext } = await readCircleCut(image);
-                    const filename = cutFilename(record.text, record.row, cut.index, ext);
+                    const filename = cutFilename(record.text, record.row, cut.index, ext, record.type);
                     cut.path = 'cuts/' + filename;
                     files.push({ path: cut.path, blob });
                 } catch (error) {
