@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.19.1
+// @version      2.20.0
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -901,24 +901,39 @@
         if (!placement) return null;
 
         const row = cell.closest('tr');
-        const memoCell = row?.querySelector('td.table-column-memo') || null;
+        if (!row) return null;
+        const isCompany = !!row.closest('table.booth');
+        const memoCell = isCompany ? cell.nextElementSibling : row.querySelector('td.table-column-memo');
         const memo = memoCell?.innerText.trim() || '';
-        const colorCell = row?.querySelector('td.c-block--large');
+        const colorCell = row.querySelector(isCompany ? '.md-color' : 'td.c-block--large');
         const colorClass = colorCell?.className.match(/favorite-(color-\d+)/)?.[1] || '';
-        const circleAnchor = row?.querySelector('a[href^="/Circle/"]');
-        const circleLink = circleAnchor
-            ? new URL(circleAnchor.getAttribute('href'), location.origin).href
-            : '';
-
-        const contentLines = cell.innerHTML.split(/<br\s*\/?\s*>/i);
-        if (contentLines.length < 4) return null;
-
+        const contentLines = cell.innerHTML.split(/<br\b[^>]*>/i);
         const decodeHtml = html => {
             const element = document.createElement('div');
             element.innerHTML = html;
             return element.textContent.trim();
         };
 
+        // 企業ブース以空行分隔编号、企业名和出展内容，没有社团作者或详情链接。
+        if (isCompany) {
+            const number = placement.textContent.trim();
+            const lines = contentLines.slice(1).map(decodeHtml).filter(Boolean);
+            const company = lines.shift() || '';
+            const description = lines.join('\n');
+            const textLine = [number, company && `[${company}]`, lines.join(' ')].filter(Boolean).join(' ');
+            return {
+                values: [textLine, number, '', '', memo, colorClass, ''],
+                companyFields: [company, description],
+                textLine,
+                memo
+            };
+        }
+
+        if (contentLines.length < 4) return null;
+        const circleAnchor = row.querySelector('a[href^="/Circle/"]');
+        const circleLink = circleAnchor
+            ? new URL(circleAnchor.getAttribute('href'), location.origin).href
+            : '';
         const dayLocation = placement.innerText.trim();
         const dateSpace = formatPlacement(dayLocation).text;
         const circleName = decodeHtml(contentLines[1]) || '？';
@@ -935,23 +950,28 @@
         };
     }
 
+    const PRINT_CSV_COLUMNS = [
+        '合并',
+        '摊位',
+        '社团',
+        '作者',
+        '备注',
+        '颜色',
+        '社团详情',
+        'Pixiv',
+        'X',
+        '主页',
+        'Melonbooks',
+        'BOOTH'
+    ];
+
     function buildCsv(rows) {
         const escapeCsv = value => `"${String(value).replace(/"/g, '""')}"`;
-        const header = [
-            '合并',
-            '摊位',
-            '社团',
-            '作者',
-            '备注',
-            '颜色',
-            '社团详情',
-            'Pixiv',
-            'X',
-            '主页',
-            'Melonbooks',
-            'BOOTH'
-        ];
-        return [header, ...rows].map(row => row.map(escapeCsv).join(',')).join('\r\n');
+        const header = [...PRINT_CSV_COLUMNS];
+        if (rows.some(row => row.length > header.length)) header.push('企业名称', '出展内容');
+        return [header, ...rows].map(row =>
+            header.map((_, i) => escapeCsv(row[i] ?? '')).join(',')
+        ).join('\r\n');
     }
 
     function timestamp() {
@@ -1075,7 +1095,11 @@
         const csv = csvBlob(rows);
         const csvName = name + '.csv';
 
-        const records = rows.map(([text], i) => ({ row: i + 1, text, cuts: [] }));
+        const records = rows.map((values, i) => {
+            const record = { row: i + 1, text: values[0], cuts: [] };
+            if (values.length > PRINT_CSV_COLUMNS.length) record.type = 'company';
+            return record;
+        });
         const jobs = cuts.flatMap((list, i) => list.map((image, j) => {
             const cut = { index: j + 1, path: null };
             records[i].cuts.push(cut);
@@ -1096,9 +1120,9 @@
                 } catch (error) {
                     cut.error = error.message;
                     failed++;
-                    console.warn('社团卡读取失败', record.row, cut.index, error);
+                    console.warn('卡片读取失败', record.row, cut.index, error);
                 }
-                button.textContent = `社团卡 ${++done}/${jobs.length}`;
+                button.textContent = `卡片 ${++done}/${jobs.length}`;
             }
         }
         await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
@@ -1108,7 +1132,7 @@
         const zip = await makePrintZip(files);
         downloadBlob(zip, name + '.zip');
         if (failed) {
-            alert(`已收录 ${jobs.length - failed}/${jobs.length} 张社团卡，${failed} 张读取失败。详见 ZIP 内的 manifest.json。`);
+            alert(`已收录 ${jobs.length - failed}/${jobs.length} 张卡片，${failed} 张读取失败。详见 ZIP 内的 manifest.json。`);
         }
     }
 
@@ -1126,8 +1150,20 @@
             const initialDetails = { x: memoXUrl };
             const csvValues = [...extracted.values, '', '', '', '', ''];
             collectedRows.push(csvValues);
-            cuts.push(Array.from(cell.closest('tr').querySelectorAll('td.circle-cut img.img-circlecut')));
+            const imageSelector = extracted.companyFields ? 'img.img-circlecut' : 'td.circle-cut img.img-circlecut';
+            cuts.push(Array.from(cell.closest('tr').querySelectorAll(imageSelector)));
             updatePrintCsvLinks(csvValues, initialDetails);
+
+            if (extracted.companyFields) {
+                csvValues.push(...extracted.companyFields);
+                // 保留企业编号的加粗样式和原有换行，不插入社团链接占位按钮。
+                cell.style.cursor = 'pointer';
+                cell.title = '点击复制企业摊位信息';
+                cell.addEventListener('click', () => {
+                    copyToClipboard(extracted.textLine).catch(error => console.error('无法复制内容：', error));
+                });
+                return;
+            }
             renderPrintDetailButtons(extracted.memoCell, initialDetails);
 
             if (extracted.circleLink) {
@@ -1180,7 +1216,7 @@
         const bundleButton = exportButton.cloneNode(false);
         bundleButton.className = 'js-wc-enhancer-bundle';
         bundleButton.textContent = '导出ZIP';
-        bundleButton.title = '下载包含 CSV、社团卡原图和 manifest.json 的 ZIP 文件';
+        bundleButton.title = '下载包含 CSV、社团及企业卡片原图和 manifest.json 的 ZIP 文件';
         bundleButton.style.backgroundColor = '#147563';
         bundleButton.addEventListener('click', async () => {
             if (bundleButton.disabled) return;
