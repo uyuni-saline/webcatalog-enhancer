@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.20.1
+// @version      2.20.2
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -1122,7 +1122,13 @@
                 const { image, record, cut } = jobs[next++];
                 try {
                     const { blob, ext } = await readCircleCut(image);
-                    const filename = cutFilename(record.text, record.row, cut.index, ext, record.type);
+                    let fileLabel = record.text;
+                    if (record.type === 'company') {
+                        const values = rows[record.row - 1];
+                        const company = values[PRINT_CSV_COLUMNS.length];
+                        fileLabel = company ? `${values[1]} [${company}]` : values[1];
+                    }
+                    const filename = cutFilename(fileLabel, record.row, cut.index, ext, record.type);
                     cut.path = 'cuts/' + filename;
                     files.push({ path: cut.path, blob });
                 } catch (error) {
