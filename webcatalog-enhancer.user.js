@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.20.2
+// @version      2.21.0
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -388,6 +388,45 @@
         link.appendChild(linkedIcon);
     }
 
+    function extractCircleLinks(detailDocument, circleUrl) {
+        const xIcon = detailDocument.querySelector(
+            'img[alt="X(Twitter)"][src*="img_icon_twitter_"]'
+        );
+        const pixivIcon = detailDocument.querySelector(
+            'img[alt="pixiv"][src*="img_icon_pixiv_on.png"]'
+        );
+        const websiteIcon = detailDocument.querySelector(
+            'img[src*="img_icon_myhome_on.png"]'
+        );
+        const melonbooks = extractLinkedIcon(
+            detailDocument,
+            'onlinebookstore/melonbooks/icon.png',
+            circleUrl,
+            'Melonbooks'
+        );
+        const booth = extractLinkedIcon(
+            detailDocument,
+            'onlinebookstore/booth/icon.png',
+            circleUrl,
+            'BOOTH'
+        );
+
+        return {
+            x: normalizeXUrl(
+                xIcon?.closest('a')?.getAttribute('href') || ''
+            ) || extractXUrlFromText(findCircleMemoText(detailDocument)),
+            pixiv: normalizePixivUrl(
+                pixivIcon?.closest('a')?.getAttribute('href') || ''
+            ),
+            website: normalizeWebsiteUrl(
+                websiteIcon?.closest('a')?.getAttribute('href') || '',
+                circleUrl
+            ),
+            melonbooks,
+            booth
+        };
+    }
+
     function fetchCircleDetails(circleUrl) {
         if (circleDetailRequests.has(circleUrl)) {
             return circleDetailRequests.get(circleUrl);
@@ -402,42 +441,9 @@
             })
             .then(html => {
                 const detailDocument = new DOMParser().parseFromString(html, 'text/html');
-                const xIcon = detailDocument.querySelector(
-                    'img[alt="X(Twitter)"][src*="img_icon_twitter_"]'
-                );
-                const pixivIcon = detailDocument.querySelector(
-                    'img[alt="pixiv"][src*="img_icon_pixiv_on.png"]'
-                );
-                const websiteIcon = detailDocument.querySelector(
-                    'img[src*="img_icon_myhome_on.png"]'
-                );
                 const circleInfo = extractCircleInfo(detailDocument);
-                const melonbooks = extractLinkedIcon(
-                    detailDocument,
-                    'onlinebookstore/melonbooks/icon.png',
-                    circleUrl,
-                    'Melonbooks'
-                );
-                const booth = extractLinkedIcon(
-                    detailDocument,
-                    'onlinebookstore/booth/icon.png',
-                    circleUrl,
-                    'BOOTH'
-                );
-
                 return {
-                    x: normalizeXUrl(
-                        xIcon?.closest('a')?.getAttribute('href') || ''
-                    ) || extractXUrlFromText(findCircleMemoText(detailDocument)),
-                    pixiv: normalizePixivUrl(
-                        pixivIcon?.closest('a')?.getAttribute('href') || ''
-                    ),
-                    website: normalizeWebsiteUrl(
-                        websiteIcon?.closest('a')?.getAttribute('href') || '',
-                        circleUrl
-                    ),
-                    melonbooks,
-                    booth,
+                    ...extractCircleLinks(detailDocument, circleUrl),
                     circleText: circleInfo.hasPlacement ? circleInfo.spaceInfo : '',
                     placementText: circleInfo.hasPlacement ? circleInfo.text : '',
                     circleName: safeFilenameBase(circleInfo.circleName),
@@ -780,9 +786,127 @@
         return comparison;
     }
 
+    function detailCutImages() {
+        // 详情页轮播两套卡片。类型 2 对应印刷页，只有册子版时使用类型 1。
+        const images = document.querySelectorAll('.m-circletable-cuts img');
+        const unique = new Map();
+        for (const image of images) {
+            const src = image.dataset.original || image.currentSrc || image.getAttribute('src');
+            if (src && !unique.has(src)) unique.set(src, image);
+        }
+        const entries = [...unique];
+        const web = entries.filter(([src]) => /\/CachedImage\/\d+\/2\//i.test(src));
+        const booklet = entries.filter(([src]) => /\/CachedImage\/\d+\/1\//i.test(src));
+        const selected = web.length ? web : booklet.length ? booklet : entries;
+        return selected.map(([, image]) => image);
+    }
+
+    function readEventCode() {
+        // 仅从展会资源目录提取编号，作品介绍可能包含往届编号。
+        for (const image of document.querySelectorAll('#mainSection img[src*="imgthm"], #mainSection img[src*="imgdef"]')) {
+            const match = image.src.match(/\/(c\d+)img(?:thm|def)\//i);
+            if (match) return match[1].toUpperCase();
+        }
+        return '';
+    }
+
+    async function encodeClipboardCut(image, offset) {
+        const { blob, ext } = await readCircleCut(image);
+        const data = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result.split(',')[1]);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+        return {
+            index: offset + 1,
+            mimeType: ext === 'jpg' ? 'image/jpeg' : `image/${ext}`,
+            encoding: 'base64',
+            data
+        };
+    }
+
+    async function buildCircleClipboardData() {
+        const circleId = location.pathname.match(/^\/Circle\/(\d+)(?:\/|$)/i)?.[1]
+            || document.querySelector('.webcatalog-circle-list-detail')?.id;
+        if (!circleId || !/^\d+$/.test(circleId)) throw new Error('未识别社团 ID');
+        const url = new URL(`/Circle/${circleId}`, location.origin).href;
+        const info = extractCircleInfo();
+        const details = extractCircleLinks(document, url);
+        const overlay = document.querySelector('.m-circletable-cuts .circlecut-overlay-favorite');
+        const color = overlay?.className.match(/\bfavorite-backgroundcolor-([1-9])\b/)?.[1]
+            || document.querySelector('.m-colorbox input[name="favorite-color"]:checked')?.value;
+        const images = detailCutImages();
+        if (!images.length) throw new Error('未找到社团卡');
+        return {
+            format: 'webcatalog-enhancer',
+            version: 1,
+            event: readEventCode(),
+            type: 'circle',
+            circleId,
+            placement: info.text,
+            circle: info.circleName,
+            author: info.authorName,
+            memo: findCircleMemoText(),
+            color: color ? `color-${color}` : '',
+            url,
+            links: Object.fromEntries(PRINT_DETAIL_LINK_KEYS.map(key => [key, getDetailLinkUrl(details[key])])),
+            cuts: await Promise.all(images.map(encodeClipboardCut))
+        };
+    }
+
+    function createCircleDataButton() {
+        const button = document.createElement('button');
+        const label = '复制完整社团数据';
+        button.type = 'button';
+        button.className = 'js-wc-enhancer-copy-data';
+        button.title = '复制 JSON，包含备注、外部链接和 Base64 编码的社团卡原图';
+        button.textContent = label;
+        button.setAttribute('aria-live', 'polite');
+        Object.assign(button.style, {
+            width: '100%', padding: '9px', marginBottom: '10px', border: 'none',
+            backgroundColor: '#147563', color: 'white', cursor: 'pointer', borderRadius: '4px'
+        });
+        let resetTimer;
+        let pending = '';
+        button.addEventListener('click', async () => {
+            if (button.disabled) return;
+            window.clearTimeout(resetTimer);
+            button.disabled = true;
+            button.textContent = '正在读取社团卡…';
+            let delay = 2500;
+            try {
+                if (!pending) {
+                    const payload = await buildCircleClipboardData();
+                    pending = JSON.stringify(payload);
+                }
+                // 部分浏览器在图片加载完成后需要再次点击才能写入剪贴板。
+                await copyToClipboard(pending);
+                pending = '';
+                button.textContent = '已复制完整社团数据 ✓';
+            } catch (error) {
+                console.error('复制社团数据失败', error);
+                button.textContent = pending ? '剪贴板写入失败，点击重试' : '读取失败，未复制，点击重试';
+                delay = pending ? 15000 : 4000;
+            } finally {
+                button.disabled = false;
+                resetTimer = window.setTimeout(() => {
+                    pending = '';
+                    button.textContent = label;
+                }, delay);
+            }
+        });
+        return button;
+    }
+
     function initCirclePage() {
         const target = document.querySelector(SELECTORS.item);
-        if (!target || target.querySelector('.js-wc-enhancer-circle-info')) return;
+        if (!target) return;
+        const existing = target.querySelector('.js-wc-enhancer-circle-info');
+        if (existing) {
+            if (!existing.querySelector('.js-wc-enhancer-copy-data')) existing.appendChild(createCircleDataButton());
+            return;
+        }
 
         const {
             circleAuthor,
@@ -809,6 +933,7 @@
         overrideIconLink(twitterIcon, twitterUrl, true);
         const twitterInfo = `${twitterUrl || 'NoLink'} ${circleAuthor}`;
         container.appendChild(createCopyPanel(twitterInfo));
+        container.appendChild(createCircleDataButton());
         target.appendChild(container);
     }
 
