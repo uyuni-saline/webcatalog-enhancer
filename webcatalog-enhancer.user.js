@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.21.1
+// @version      2.22.0
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -1276,8 +1276,145 @@
         }
     }
 
+    function collectPrintStats() {
+        const stats = { total: 0, companies: 0, days: new Map(), colors: new Map(), halls: new Map() };
+        const count = (group, key) => group.set(key, (group.get(key) || 0) + 1);
+        const dayNames = new Map();
+        for (const input of document.querySelectorAll('input[name="TargetDays"]')) {
+            const label = input.closest('label')?.textContent.trim() || '';
+            const weekday = label.match(/[（(]([月火水木金土日])[）)]/)?.[1];
+            if (weekday) dayNames.set(weekday, label);
+        }
+
+        for (const table of document.querySelectorAll('table.c-table--list')) {
+            const company = table.classList.contains('booth');
+            // 使用当届印刷页的实际分区（如 東123），不依赖历史场馆映射。
+            const heading = table.rows[0]?.cells[0]?.textContent.normalize('NFKC').trim() || '';
+            const tableDay = heading.match(/([月火水木金土日])曜日/)?.[1];
+            const tableHall = heading.match(/[東西南]\s*\d+(?![\d/])/u)?.[0].replace(/\s/g, '');
+            for (const row of table.rows) {
+                if (row.cells.length < 2 || !row.getClientRects().length) continue;
+                const placement = row.querySelector('span.h-text--bold.h-text--center, .wc-enhancer-copy-panel');
+                if (!placement && !row.querySelector('td.circle-cut, img.img-circlecut')) continue;
+                if (getComputedStyle(row).visibility !== 'visible') continue;
+
+                const text = placement?.textContent.normalize('NFKC').trim() || '';
+                const day = tableDay || text.match(/^([月火水木金土日])(?:曜日)?\s*(?=[東西南])/)?.[1];
+                const dayLabel = day ? dayNames.get(day) || `${day}曜日` : text.match(/^\d+日目/)?.[0];
+                const hall = tableHall || text.match(
+                    /^(?:[月火水木金土日](?:曜日)?|\d+日目)?\s*([東西南](?:\d+(?=[^\d\s]))?)/
+                )?.[1];
+                const color = row.querySelector('[class*="favorite-color-"]')?.className
+                    .match(/\bfavorite-color-(\d+)\b/)?.[1];
+
+                stats.total++;
+                if (company) stats.companies++;
+                count(stats.days, company ? '企业' : dayLabel || '日期未知');
+                count(stats.halls, company ? '企业' : hall || '场馆未知');
+                count(stats.colors, color || '未标色');
+            }
+        }
+        return stats;
+    }
+
+    function initPrintStats() {
+        if (document.querySelector('.wc-print-stats')) return;
+        const panel = document.createElement('details');
+        panel.className = 'wc-print-stats';
+        panel.open = true;
+        const summary = document.createElement('summary');
+        summary.title = '展开或收起统计，双卡社团按一条记录计算';
+        const body = document.createElement('div');
+        panel.append(summary, body);
+        const style = document.createElement('style');
+        style.textContent = `
+            .wc-print-stats {
+                position: fixed; top: 10px; left: 10px; z-index: 9999;
+                width: min(268px, 100vw - 145px); max-height: calc(100vh - 20px);
+                overflow: auto; border: 1px solid #ccd9df; border-radius: 8px;
+                background: white; color: #233746; box-shadow: 0 2px 10px #1232;
+                font: 13px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+            }
+            .wc-print-stats summary {
+                padding: 9px 12px; cursor: pointer; background: #147563; color: white;
+                font-weight: 600; display: list-item;
+            }
+            .wc-print-stats section { padding: 7px 12px; border-top: 1px solid #e1e9ed; }
+            .wc-print-stats h4 { margin: 0 0 4px; color: #526876; font: bold 12px/1.5 system-ui; }
+            .wc-print-stats section > div {
+                display: grid; grid-template-columns: repeat(auto-fit, minmax(min(105px, 100%), 1fr));
+                gap: 4px 10px;
+            }
+            .wc-print-stats span { display: flex; align-items: center; gap: 5px; }
+            .wc-print-stats i { flex: none; width: 11px; height: 11px; border-radius: 3px; }
+            .wc-print-stats b { flex: 1; overflow-wrap: anywhere; font-weight: normal; }
+            @media print { .wc-print-stats { display: none !important; } }
+        `;
+        document.head.appendChild(style);
+        document.body.appendChild(panel);
+
+        function refresh() {
+            const stats = collectPrintStats();
+            summary.textContent = `共 ${stats.total} 条 · 社团 ${stats.total - stats.companies} · 企业 ${stats.companies}`;
+            body.replaceChildren();
+            for (const [title, counts] of [['日期', stats.days], ['颜色', stats.colors], ['场馆', stats.halls]]) {
+                if (!counts.size) continue;
+                const section = document.createElement('section');
+                const heading = document.createElement('h4');
+                heading.textContent = title;
+                const list = document.createElement('div');
+                const entries = [...counts];
+                if (counts !== stats.halls) {
+                    entries.sort(([a], [b]) => a.localeCompare(b, 'ja', { numeric: true }));
+                }
+                for (const [key, count] of entries) {
+                    const item = document.createElement('span');
+                    const label = document.createElement('b');
+                    label.textContent = key;
+                    if (counts === stats.colors && /^\d+$/.test(key)) {
+                        const swatch = document.createElement('i');
+                        swatch.className = `favorite-color-${key}`;
+                        item.appendChild(swatch);
+                        const name = document.querySelector(`#colorslist .favorite-color-${key} span`)?.textContent.trim();
+                        label.textContent = name ? `${key} · ${name}` : `颜色 ${key}`;
+                    }
+                    const value = document.createElement('strong');
+                    value.textContent = String(count);
+                    item.append(label, value);
+                    list.appendChild(item);
+                }
+                section.append(heading, list);
+                body.appendChild(section);
+            }
+        }
+
+        refresh();
+        let scheduled = false;
+        const observer = new MutationObserver(changes => {
+            if (scheduled || !changes.some(({ target, type }) => {
+                if (panel.contains(target)) return false;
+                if (target.closest('.js-wc-enhancer-print-links')) return false;
+                if (type === 'childList') {
+                    return !target.closest('.js-wc-enhancer-export, .js-wc-enhancer-bundle');
+                }
+                return target.matches('tr, tbody, table, td, .md-color') || !!target.querySelector('table.c-table--list');
+            })) return;
+            scheduled = true;
+            window.requestAnimationFrame(() => {
+                scheduled = false;
+                refresh();
+            });
+        });
+        observer.observe(document.body, {
+            childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style', 'class']
+        });
+    }
+
     function initPrintPage() {
-        if (document.querySelector('.js-wc-enhancer-export')) return;
+        if (document.querySelector('.js-wc-enhancer-export')) {
+            initPrintStats();
+            return;
+        }
 
         const collectedRows = [];
         const cuts = [];
@@ -1377,6 +1514,7 @@
         });
         controls.append(exportButton, bundleButton);
         document.body.appendChild(controls);
+        initPrintStats();
     }
 
     function readDirectText(element) {
