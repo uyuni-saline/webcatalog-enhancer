@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.22.0
+// @version      2.22.1
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -1277,7 +1277,7 @@
     }
 
     function collectPrintStats() {
-        const stats = { total: 0, companies: 0, days: new Map(), colors: new Map(), halls: new Map() };
+        const stats = { total: 0, companies: 0, days: new Map(), colors: new Map() };
         const count = (group, key) => group.set(key, (group.get(key) || 0) + 1);
         const dayNames = new Map();
         for (const input of document.querySelectorAll('input[name="TargetDays"]')) {
@@ -1309,8 +1309,11 @@
 
                 stats.total++;
                 if (company) stats.companies++;
-                count(stats.days, company ? '企业' : dayLabel || '日期未知');
-                count(stats.halls, company ? '企业' : hall || '场馆未知');
+                const key = company ? '企业' : dayLabel || '日期未知';
+                if (!stats.days.has(key)) stats.days.set(key, { total: 0, halls: new Map() });
+                const group = stats.days.get(key);
+                group.total++;
+                if (!company) count(group.halls, hall || '场馆未知');
                 count(stats.colors, color || '未标色');
             }
         }
@@ -1341,7 +1344,13 @@
             }
             .wc-print-stats section { padding: 7px 12px; border-top: 1px solid #e1e9ed; }
             .wc-print-stats h4 { margin: 0 0 4px; color: #526876; font: bold 12px/1.5 system-ui; }
-            .wc-print-stats section > div {
+            .wc-print-stats .wc-stats-day + .wc-stats-day { margin-top: 7px; }
+            .wc-print-stats .wc-stats-day > span b { font-weight: 600; }
+            .wc-print-stats .wc-stats-halls {
+                margin: 3px 0 0 4px; padding-left: 9px; border-left: 2px solid #badbd4;
+                color: #526876; font-size: 12px;
+            }
+            .wc-print-stats .wc-stats-halls, .wc-print-stats .wc-stats-colors {
                 display: grid; grid-template-columns: repeat(auto-fit, minmax(min(105px, 100%), 1fr));
                 gap: 4px 10px;
             }
@@ -1353,39 +1362,64 @@
         document.head.appendChild(style);
         document.body.appendChild(panel);
 
+        function statItem(name, count, color = '') {
+            const item = document.createElement('span');
+            const label = document.createElement('b');
+            label.textContent = name;
+            if (color) {
+                const swatch = document.createElement('i');
+                swatch.className = `favorite-color-${color}`;
+                item.appendChild(swatch);
+            }
+            const value = document.createElement('strong');
+            value.textContent = String(count);
+            item.append(label, value);
+            return item;
+        }
+
+        function statSection(title) {
+            const section = document.createElement('section');
+            const heading = document.createElement('h4');
+            heading.textContent = title;
+            section.appendChild(heading);
+            body.appendChild(section);
+            return section;
+        }
+
         function refresh() {
             const stats = collectPrintStats();
             summary.textContent = `共 ${stats.total} 条 · 社团 ${stats.total - stats.companies} · 企业 ${stats.companies}`;
             body.replaceChildren();
-            for (const [title, counts] of [['日期', stats.days], ['颜色', stats.colors], ['场馆', stats.halls]]) {
-                if (!counts.size) continue;
-                const section = document.createElement('section');
-                const heading = document.createElement('h4');
-                heading.textContent = title;
-                const list = document.createElement('div');
-                const entries = [...counts];
-                if (counts !== stats.halls) {
-                    entries.sort(([a], [b]) => a.localeCompare(b, 'ja', { numeric: true }));
-                }
-                for (const [key, count] of entries) {
-                    const item = document.createElement('span');
-                    const label = document.createElement('b');
-                    label.textContent = key;
-                    if (counts === stats.colors && /^\d+$/.test(key)) {
-                        const swatch = document.createElement('i');
-                        swatch.className = `favorite-color-${key}`;
-                        item.appendChild(swatch);
-                        const name = document.querySelector(`#colorslist .favorite-color-${key} span`)?.textContent.trim();
-                        label.textContent = name ? `${key} · ${name}` : `颜色 ${key}`;
+            if (!stats.total) return;
+
+            const byLabel = ([a], [b]) => a.localeCompare(b, 'ja', { numeric: true });
+            const days = statSection('日期');
+            for (const [day, group] of [...stats.days].sort(byLabel)) {
+                const block = document.createElement('div');
+                block.className = 'wc-stats-day';
+                block.appendChild(statItem(day, group.total));
+                if (group.halls.size) {
+                    const halls = document.createElement('div');
+                    halls.className = 'wc-stats-halls';
+                    for (const [hall, count] of group.halls) {
+                        halls.appendChild(statItem(hall, count));
                     }
-                    const value = document.createElement('strong');
-                    value.textContent = String(count);
-                    item.append(label, value);
-                    list.appendChild(item);
+                    block.appendChild(halls);
                 }
-                section.append(heading, list);
-                body.appendChild(section);
+                days.appendChild(block);
             }
+
+            const colors = document.createElement('div');
+            colors.className = 'wc-stats-colors';
+            for (const [key, count] of [...stats.colors].sort(byLabel)) {
+                if (/^\d+$/.test(key)) {
+                    const name = document.querySelector(`#colorslist .favorite-color-${key} span`)?.textContent.trim();
+                    colors.appendChild(statItem(name ? `${key} · ${name}` : `颜色 ${key}`, count, key));
+                } else {
+                    colors.appendChild(statItem(key, count));
+                }
+            }
+            statSection('颜色').appendChild(colors);
         }
 
         refresh();
