@@ -29,6 +29,7 @@
 | `format`、`version`、`type` | 分别为 `"webcatalog-enhancer"`、`1`、`"circle"` |
 | `event`、`circleId`、`url` | 展会编号、社团 ID 字符串、详情页地址。无法从展会资源路径识别编号时，`event` 为空字符串 |
 | `placement`、`circle`、`author` | 格式化的摊位号、社团原名、作者原名 |
+| `merged` | 与详情页组合复制文本、印刷页 CSV 的「合并」列对应，例如 `日東Ｐ06b [示例社团 (示例作者)]`。摊位号保留全角字母和侧标，社团名与作者名按文件名规则清洗。`circle` 和 `author` 仍为原名。 |
 | `memo`、`color` | 收藏备注和颜色，例如 `color-1`，未取得时为空字符串 |
 | `links` | 包含 `pixiv`、`x`、`website`、`melonbooks`、`booth` 五个网址，缺失时对应值为空字符串 |
 | `cuts` | 每张卡片包含从 1 起算的 `index`、`mimeType`、`encoding`（固定为 `base64`）及 `data`（不带 data URL 前缀的 Base64 原图数据） |
