@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebCatalog Enhancer
 // @namespace    https://github.com/uyuni-saline/webcatalog-enhancer
-// @version      2.21.0
+// @version      2.21.1
 // @description  增强Comike及COMITIA Web Catalog的社团信息整理、复制与导出功能
 // @author       Saline
 // @homepageURL  https://github.com/uyuni-saline/webcatalog-enhancer
@@ -845,6 +845,7 @@
             type: 'circle',
             circleId,
             placement: info.text,
+            merged: info.spaceInfo,
             circle: info.circleName,
             author: info.authorName,
             memo: findCircleMemoText(),
